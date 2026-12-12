@@ -1,4 +1,5 @@
 #include <obs-module.h>
+#include <graphics/graphics.h>
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("obs-light-fx", "en-US")
