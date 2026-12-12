@@ -74,12 +74,21 @@ jobs:
       - name: Download ONNX Runtime DirectML
         shell: pwsh
         run: |
-          $url = "https://github.com/microsoft/onnxruntime/releases/download/v$env:ONNXRUNTIME_VERSION/onnxruntime-win-x64-directml-$env:ONNXRUNTIME_VERSION.zip"
-          Invoke-WebRequest -Uri $url -OutFile onnxruntime.zip
-          Expand-Archive -Path onnxruntime.zip -DestinationPath onnxruntime-package -Force
-          $runtime = Get-ChildItem onnxruntime-package -Directory | Select-Object -First 1
-          if (!$runtime -or !(Test-Path (Join-Path $runtime.FullName "lib/onnxruntime.lib"))) { throw "ONNX Runtime DirectML package layout was not as expected" }
-          "ONNXRUNTIME_ROOT=$($runtime.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $package = "Microsoft.ML.OnnxRuntime.DirectML.$env:ONNXRUNTIME_VERSION.nupkg"
+          $url = "https://github.com/microsoft/onnxruntime/releases/download/v$env:ONNXRUNTIME_VERSION/$package"
+          Invoke-WebRequest -Uri $url -OutFile $package
+          Expand-Archive -Path $package -DestinationPath onnxruntime-nuget -Force
+          $native = Join-Path $pwd "onnxruntime-nuget/runtimes/win-x64/native"
+          $headers = Join-Path $pwd "onnxruntime-nuget/build/native/include"
+          if (!(Test-Path (Join-Path $native "onnxruntime.lib")) -or !(Test-Path (Join-Path $headers "onnxruntime_cxx_api.h"))) {
+            throw "ONNX Runtime DirectML NuGet package layout was not as expected"
+          }
+          $root = Join-Path $pwd "onnxruntime-root"
+          New-Item -ItemType Directory -Force -Path "$root/include","$root/lib","$root/bin" | Out-Null
+          Copy-Item "$headers/*" "$root/include/" -Recurse -Force
+          Copy-Item "$native/*.lib" "$root/lib/" -Force
+          Copy-Item "$native/*.dll" "$root/bin/" -Force
+          "ONNXRUNTIME_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Download MiDaS Small ONNX model
         shell: pwsh
         run: |
