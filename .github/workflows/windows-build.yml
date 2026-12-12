@@ -75,7 +75,7 @@ jobs:
         shell: pwsh
         run: |
           $package = "Microsoft.ML.OnnxRuntime.DirectML.$env:ONNXRUNTIME_VERSION.nupkg"
-          $url = "https://github.com/microsoft/onnxruntime/releases/download/v$env:ONNXRUNTIME_VERSION/$package"
+          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/$env:ONNXRUNTIME_VERSION/microsoft.ml.onnxruntime.directml.$env:ONNXRUNTIME_VERSION.nupkg"
           Invoke-WebRequest -Uri $url -OutFile $package
           Expand-Archive -Path $package -DestinationPath onnxruntime-nuget -Force
           $native = Join-Path $pwd "onnxruntime-nuget/runtimes/win-x64/native"
