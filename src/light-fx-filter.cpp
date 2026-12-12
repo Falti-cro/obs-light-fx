@@ -10,6 +10,7 @@ struct light_fx_filter {
     gs_eparam_t *light_radius_param = nullptr;
     gs_eparam_t *light_softness_param = nullptr;
     gs_eparam_t *light_intensity_param = nullptr;
+    gs_eparam_t *uv_size_param = nullptr;
     struct vec2 light_pos = {0.5f, 0.5f};
     struct vec4 light_color = {1.0f, 0.82f, 0.58f, 1.0f};
     float light_radius = 0.35f;
@@ -56,6 +57,7 @@ void *light_fx_create(obs_data_t *settings, obs_source_t *source)
         filter->light_radius_param = gs_effect_get_param_by_name(filter->effect, "light_radius");
         filter->light_softness_param = gs_effect_get_param_by_name(filter->effect, "light_softness");
         filter->light_intensity_param = gs_effect_get_param_by_name(filter->effect, "light_intensity");
+        filter->uv_size_param = gs_effect_get_param_by_name(filter->effect, "uv_size");
     }
     obs_leave_graphics();
 
@@ -102,6 +104,12 @@ void light_fx_render(void *data, gs_effect_t *)
         gs_effect_set_float(filter->light_softness_param, filter->light_softness);
     if (filter->light_intensity_param)
         gs_effect_set_float(filter->light_intensity_param, intensity);
+    if (filter->uv_size_param) {
+        struct vec2 source_size;
+        source_size.x = (float)obs_source_get_base_width(filter->context);
+        source_size.y = (float)obs_source_get_base_height(filter->context);
+        gs_effect_set_vec2(filter->uv_size_param, &source_size);
+    }
 
     obs_source_process_filter_end(filter->context, filter->effect, 0, 0);
 }
