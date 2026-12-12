@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 #include <windows.h>
@@ -35,7 +36,7 @@ std::wstring utf8_to_wide(const char *text)
 
 class DepthEstimator {
 public:
-    explicit DepthEstimator(std::string path) : model_path_(std::move(path)), worker_([this] { run(); }) {}
+    explicit DepthEstimator(std::string path) : model_path_(std::move(path)) { worker_ = std::thread([this] { run(); }); }
     ~DepthEstimator()
     {
         {
