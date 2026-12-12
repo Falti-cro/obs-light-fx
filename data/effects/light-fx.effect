@@ -1,0 +1,30 @@
+uniform texture2d image;
+sampler_state linear_sampler {
+    Filter = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    return v_in;
+}
+
+float4 PSDefault(VertData v_in) : TARGET
+{
+    return image.Sample(linear_sampler, v_in.uv);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v);
+        pixel_shader = PSDefault(v);
+    }
+}
