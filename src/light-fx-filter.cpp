@@ -1,14 +1,191 @@
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <util/platform.h>
+#include <onnxruntime_cxx_api.h>
+#include <dml_provider_factory.h>
 
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <cmath>
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#include <windows.h>
+
+namespace {
+constexpr uint32_t DEPTH_WIDTH = 256;
+constexpr uint32_t DEPTH_HEIGHT = 256;
+constexpr size_t PIXEL_COUNT = size_t(DEPTH_WIDTH) * DEPTH_HEIGHT;
+
+std::wstring utf8_to_wide(const char *text)
+{
+    if (!text || !*text) return {};
+    const int count = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
+    if (count <= 0) return {};
+    std::wstring result(size_t(count), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, result.data(), count);
+    if (!result.empty() && result.back() == L'\0') result.pop_back();
+    return result;
+}
+
+class DepthEstimator {
+public:
+    explicit DepthEstimator(std::string path) : model_path_(std::move(path)), worker_([this] { run(); }) {}
+    ~DepthEstimator()
+    {
+        {
+            std::lock_guard<std::mutex> lock(input_mutex_);
+            stopping_ = true;
+        }
+        input_cv_.notify_one();
+        if (worker_.joinable()) worker_.join();
+    }
+
+    void submit(const uint8_t *pixels, size_t bytes)
+    {
+        if (!pixels || bytes != PIXEL_COUNT * 4) return;
+        {
+            std::lock_guard<std::mutex> lock(input_mutex_);
+            input_.assign(pixels, pixels + bytes);
+            input_pending_ = true;
+        }
+        input_cv_.notify_one();
+    }
+
+    bool take_depth(std::vector<uint8_t> &out)
+    {
+        std::lock_guard<std::mutex> lock(output_mutex_);
+        if (!output_ready_) return false;
+        out.swap(output_);
+        output_ready_ = false;
+        return true;
+    }
+
+private:
+    void run()
+    {
+        try {
+            Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "LightFXDepth");
+            Ort::SessionOptions options;
+            options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+            options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
+            options.SetIntraOpNumThreads(1);
+
+            bool use_dml = false;
+            OrtStatus *status = OrtSessionOptionsAppendExecutionProvider_DML(options, 0);
+            if (!status) {
+                use_dml = true;
+            } else {
+                Ort::GetApi().ReleaseStatus(status);
+                blog(LOG_WARNING, "[Light FX] DirectML unavailable; using CPU inference");
+            }
+
+            const std::wstring model_path = utf8_to_wide(model_path_.c_str());
+            if (model_path.empty()) throw std::runtime_error("Invalid MiDaS model path");
+
+            std::unique_ptr<Ort::Session> session;
+            try {
+                session = std::make_unique<Ort::Session>(env, model_path.c_str(), options);
+            } catch (const Ort::Exception &) {
+                if (!use_dml) throw;
+                blog(LOG_WARNING, "[Light FX] DirectML session failed; retrying with CPU");
+                Ort::SessionOptions cpu;
+                cpu.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+                cpu.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
+                cpu.SetIntraOpNumThreads(2);
+                session = std::make_unique<Ort::Session>(env, model_path.c_str(), cpu);
+                use_dml = false;
+            }
+
+            Ort::AllocatorWithDefaultOptions allocator;
+            auto input_name = session->GetInputNameAllocated(0, allocator);
+            auto output_name = session->GetOutputNameAllocated(0, allocator);
+            const char *input_names[] = {input_name.get()};
+            const char *output_names[] = {output_name.get()};
+            const std::array<int64_t, 4> shape = {1, 3, int64_t(DEPTH_HEIGHT), int64_t(DEPTH_WIDTH)};
+            std::vector<float> tensor(PIXEL_COUNT * 3);
+            std::vector<float> previous(PIXEL_COUNT, 0.0f);
+            const auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+            blog(LOG_INFO, "[Light FX] MiDaS Small ready (%s)", use_dml ? "DirectML" : "CPU");
+
+            for (;;) {
+                std::vector<uint8_t> frame;
+                {
+                    std::unique_lock<std::mutex> lock(input_mutex_);
+                    input_cv_.wait(lock, [this] { return stopping_ || input_pending_; });
+                    if (stopping_) break;
+                    frame.swap(input_);
+                    input_pending_ = false;
+                }
+
+                for (size_t i = 0; i < PIXEL_COUNT; ++i) {
+                    const float r = frame[i * 4 + 2] / 255.0f;
+                    const float g = frame[i * 4 + 1] / 255.0f;
+                    const float b = frame[i * 4 + 0] / 255.0f;
+                    tensor[i] = (r - 0.485f) / 0.229f;
+                    tensor[PIXEL_COUNT + i] = (g - 0.456f) / 0.224f;
+                    tensor[PIXEL_COUNT * 2 + i] = (b - 0.406f) / 0.225f;
+                }
+
+                auto input_tensor = Ort::Value::CreateTensor<float>(
+                    memory, tensor.data(), tensor.size(), shape.data(), shape.size());
+                auto results = session->Run(Ort::RunOptions{nullptr}, input_names,
+                                            &input_tensor, 1, output_names, 1);
+                const float *prediction = results.front().GetTensorData<float>();
+                const size_t count = results.front().GetTensorTypeAndShapeInfo().GetElementCount();
+                if (!prediction || count < PIXEL_COUNT) continue;
+
+                float min_value = prediction[0], max_value = prediction[0];
+                for (size_t i = 1; i < PIXEL_COUNT; ++i) {
+                    min_value = std::min(min_value, prediction[i]);
+                    max_value = std::max(max_value, prediction[i]);
+                }
+                const float range = std::max(max_value - min_value, 1.0e-6f);
+                std::vector<uint8_t> depth(PIXEL_COUNT * 4);
+                for (size_t i = 0; i < PIXEL_COUNT; ++i) {
+                    float value = std::clamp((prediction[i] - min_value) / range, 0.0f, 1.0f);
+                    value = previous[i] * 0.62f + value * 0.38f;
+                    previous[i] = value;
+                    const uint8_t v = uint8_t(value * 255.0f);
+                    depth[i * 4 + 0] = v;
+                    depth[i * 4 + 1] = v;
+                    depth[i * 4 + 2] = v;
+                    depth[i * 4 + 3] = 255;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(output_mutex_);
+                    output_.swap(depth);
+                    output_ready_ = true;
+                }
+            }
+        } catch (const std::exception &e) {
+            blog(LOG_ERROR, "[Light FX] MiDaS depth estimation failed: %s", e.what());
+        }
+    }
+
+    std::string model_path_;
+    std::thread worker_;
+    std::mutex input_mutex_;
+    std::condition_variable input_cv_;
+    std::vector<uint8_t> input_;
+    bool input_pending_ = false;
+    bool stopping_ = false;
+    std::mutex output_mutex_;
+    std::vector<uint8_t> output_;
+    bool output_ready_ = false;
+};
 
 struct light_fx_filter {
     obs_source_t *context = nullptr;
-    obs_source_t *depth_source = nullptr;
     gs_effect_t *effect = nullptr;
-    gs_texrender_t *depth_texrender = nullptr;
+    gs_texrender_t *capture_texrender = nullptr;
+    gs_stagesurf_t *capture_stagesurf = nullptr;
+    gs_texture_t *depth_texture = nullptr;
     gs_eparam_t *light_pos_param = nullptr;
     gs_eparam_t *light_color_param = nullptr;
     gs_eparam_t *light_radius_param = nullptr;
@@ -18,7 +195,6 @@ struct light_fx_filter {
     gs_eparam_t *depth_map_param = nullptr;
     gs_eparam_t *depth_enabled_param = nullptr;
     gs_eparam_t *depth_strength_param = nullptr;
-    gs_eparam_t *depth_invert_param = nullptr;
     gs_eparam_t *depth_texel_size_param = nullptr;
     struct vec2 light_pos = {0.5f, 0.5f};
     struct vec4 light_color = {1.0f, 0.82f, 0.58f, 1.0f};
@@ -26,52 +202,77 @@ struct light_fx_filter {
     float light_softness = 0.75f;
     float light_intensity = 0.65f;
     float depth_strength = 6.0f;
+    float depth_update_fps = 5.0f;
     bool light_enabled = true;
-    bool depth_enabled = false;
-    bool depth_invert = false;
+    bool depth_enabled = true;
+    bool has_depth = false;
+    std::chrono::steady_clock::time_point last_capture{};
+    std::unique_ptr<DepthEstimator> estimator;
+    std::vector<uint8_t> pending_depth;
 };
+
+static bool capture_camera_frame(light_fx_filter *filter)
+{
+    obs_source_t *target = obs_filter_get_target(filter->context);
+    if (!target) return false;
+    const uint32_t source_width = obs_source_get_base_width(target);
+    const uint32_t source_height = obs_source_get_base_height(target);
+    if (!source_width || !source_height) return false;
+
+    if (!gs_texrender_begin(filter->capture_texrender, DEPTH_WIDTH, DEPTH_HEIGHT))
+        return false;
+    struct vec4 clear = {0.0f, 0.0f, 0.0f, 1.0f};
+    gs_clear(GS_CLEAR_COLOR, &clear, 1.0f, 0);
+    gs_ortho(0.0f, float(DEPTH_WIDTH), 0.0f, float(DEPTH_HEIGHT), -100.0f, 100.0f);
+    gs_matrix_push();
+    gs_matrix_scale3f(float(DEPTH_WIDTH) / float(source_width),
+                      float(DEPTH_HEIGHT) / float(source_height), 1.0f);
+    obs_source_video_render(target);
+    gs_matrix_pop();
+    gs_texrender_end(filter->capture_texrender);
+
+    gs_texture_t *texture = gs_texrender_get_texture(filter->capture_texrender);
+    if (!texture) return false;
+    gs_stage_texture(filter->capture_stagesurf, texture);
+    gs_flush();
+
+    uint8_t *mapped = nullptr;
+    uint32_t linesize = 0;
+    if (!gs_stagesurface_map(filter->capture_stagesurf, &mapped, &linesize))
+        return false;
+
+    std::vector<uint8_t> bgra(PIXEL_COUNT * 4);
+    for (uint32_t y = 0; y < DEPTH_HEIGHT; ++y)
+        memcpy(bgra.data() + size_t(y) * DEPTH_WIDTH * 4,
+               mapped + size_t(y) * linesize, DEPTH_WIDTH * 4);
+    gs_stagesurface_unmap(filter->capture_stagesurf);
+    filter->estimator->submit(bgra.data(), bgra.size());
+    return true;
+}
+} // namespace
 
 const char *light_fx_get_name(void *)
 {
     return obs_module_text("LightFX.Name");
 }
 
-static void light_fx_set_depth_source(light_fx_filter *filter, const char *name)
-{
-    obs_source_t *next = (name && name[0]) ? obs_get_source_by_name(name) : nullptr;
-    if (next == filter->depth_source) {
-        if (next)
-            obs_source_release(next);
-        return;
-    }
-
-    if (filter->depth_source)
-        obs_source_release(filter->depth_source);
-    filter->depth_source = next;
-}
-
 void light_fx_update(void *data, obs_data_t *settings)
 {
     auto *filter = static_cast<light_fx_filter *>(data);
-    if (!filter || !settings)
-        return;
-
+    if (!filter || !settings) return;
     filter->light_enabled = obs_data_get_bool(settings, "light_enabled");
-    filter->light_pos.x = (float)obs_data_get_double(settings, "light_x");
-    filter->light_pos.y = (float)obs_data_get_double(settings, "light_y");
-    filter->light_radius = (float)obs_data_get_double(settings, "light_radius");
-    filter->light_softness = (float)obs_data_get_double(settings, "light_softness");
-    filter->light_intensity = (float)obs_data_get_double(settings, "light_intensity");
-
-    filter->light_color.x = (float)obs_data_get_double(settings, "light_red");
-    filter->light_color.y = (float)obs_data_get_double(settings, "light_green");
-    filter->light_color.z = (float)obs_data_get_double(settings, "light_blue");
+    filter->light_pos.x = float(obs_data_get_double(settings, "light_x"));
+    filter->light_pos.y = float(obs_data_get_double(settings, "light_y"));
+    filter->light_radius = float(obs_data_get_double(settings, "light_radius"));
+    filter->light_softness = float(obs_data_get_double(settings, "light_softness"));
+    filter->light_intensity = float(obs_data_get_double(settings, "light_intensity"));
+    filter->light_color.x = float(obs_data_get_double(settings, "light_red"));
+    filter->light_color.y = float(obs_data_get_double(settings, "light_green"));
+    filter->light_color.z = float(obs_data_get_double(settings, "light_blue"));
     filter->light_color.w = 1.0f;
-
     filter->depth_enabled = obs_data_get_bool(settings, "depth_enabled");
-    filter->depth_strength = (float)obs_data_get_double(settings, "depth_strength");
-    filter->depth_invert = obs_data_get_bool(settings, "depth_invert");
-    light_fx_set_depth_source(filter, obs_data_get_string(settings, "depth_source"));
+    filter->depth_strength = float(obs_data_get_double(settings, "depth_strength"));
+    filter->depth_update_fps = float(obs_data_get_double(settings, "depth_update_fps"));
 }
 
 void *light_fx_create(obs_data_t *settings, obs_source_t *source)
@@ -79,10 +280,12 @@ void *light_fx_create(obs_data_t *settings, obs_source_t *source)
     auto *filter = new light_fx_filter;
     filter->context = source;
 
+    char *effect_path = obs_module_file("effects/light-fx.effect");
     obs_enter_graphics();
-    filter->effect = gs_effect_create_from_file(
-        obs_module_file("effects/light-fx.effect"), nullptr);
-    filter->depth_texrender = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    filter->effect = gs_effect_create_from_file(effect_path, nullptr);
+    filter->capture_texrender = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
+    filter->capture_stagesurf = gs_stagesurface_create(DEPTH_WIDTH, DEPTH_HEIGHT, GS_BGRA);
+    filter->depth_texture = gs_texture_create(DEPTH_WIDTH, DEPTH_HEIGHT, GS_RGBA, 1, nullptr, GS_DYNAMIC);
     if (filter->effect) {
         filter->light_pos_param = gs_effect_get_param_by_name(filter->effect, "light_pos");
         filter->light_color_param = gs_effect_get_param_by_name(filter->effect, "light_color");
@@ -93,18 +296,36 @@ void *light_fx_create(obs_data_t *settings, obs_source_t *source)
         filter->depth_map_param = gs_effect_get_param_by_name(filter->effect, "depth_map");
         filter->depth_enabled_param = gs_effect_get_param_by_name(filter->effect, "depth_enabled");
         filter->depth_strength_param = gs_effect_get_param_by_name(filter->effect, "depth_strength");
-        filter->depth_invert_param = gs_effect_get_param_by_name(filter->effect, "depth_invert");
         filter->depth_texel_size_param = gs_effect_get_param_by_name(filter->effect, "depth_texel_size");
     }
     obs_leave_graphics();
+    if (effect_path) bfree(effect_path);
 
-    if (!filter->effect || !filter->depth_texrender) {
+    if (!filter->effect || !filter->capture_texrender || !filter->capture_stagesurf ||
+        !filter->depth_texture) {
         blog(LOG_ERROR, "[Light FX] Failed to create rendering resources");
         obs_enter_graphics();
-        if (filter->depth_texrender)
-            gs_texrender_destroy(filter->depth_texrender);
-        if (filter->effect)
-            gs_effect_destroy(filter->effect);
+        if (filter->depth_texture) gs_texture_destroy(filter->depth_texture);
+        if (filter->capture_stagesurf) gs_stagesurface_destroy(filter->capture_stagesurf);
+        if (filter->capture_texrender) gs_texrender_destroy(filter->capture_texrender);
+        if (filter->effect) gs_effect_destroy(filter->effect);
+        obs_leave_graphics();
+        delete filter;
+        return nullptr;
+    }
+
+    char *model_path = obs_module_file("models/model-small.onnx");
+    if (model_path) {
+        filter->estimator = std::make_unique<DepthEstimator>(model_path);
+        bfree(model_path);
+    }
+    if (!filter->estimator) {
+        blog(LOG_ERROR, "[Light FX] Could not locate MiDaS Small model");
+        obs_enter_graphics();
+        gs_texture_destroy(filter->depth_texture);
+        gs_stagesurface_destroy(filter->capture_stagesurf);
+        gs_texrender_destroy(filter->capture_texrender);
+        gs_effect_destroy(filter->effect);
         obs_leave_graphics();
         delete filter;
         return nullptr;
@@ -117,139 +338,80 @@ void *light_fx_create(obs_data_t *settings, obs_source_t *source)
 void light_fx_destroy(void *data)
 {
     auto *filter = static_cast<light_fx_filter *>(data);
-    if (!filter)
-        return;
-
-    if (filter->depth_source)
-        obs_source_release(filter->depth_source);
-
+    if (!filter) return;
+    filter->estimator.reset();
     obs_enter_graphics();
-    gs_texrender_destroy(filter->depth_texrender);
+    gs_texture_destroy(filter->depth_texture);
+    gs_stagesurface_destroy(filter->capture_stagesurf);
+    gs_texrender_destroy(filter->capture_texrender);
     gs_effect_destroy(filter->effect);
     obs_leave_graphics();
     delete filter;
 }
 
-static bool light_fx_render_depth(light_fx_filter *filter, gs_texture_t **texture,
-                                  uint32_t *width, uint32_t *height)
-{
-    *texture = nullptr;
-    *width = 0;
-    *height = 0;
-
-    if (!filter->depth_enabled || !filter->depth_source)
-        return false;
-
-    // Avoid rendering the filtered source into itself.
-    obs_source_t *target = obs_filter_get_target(filter->context);
-    if (target && filter->depth_source == target)
-        return false;
-
-    *width = obs_source_get_width(filter->depth_source);
-    *height = obs_source_get_height(filter->depth_source);
-    if (*width == 0 || *height == 0)
-        return false;
-
-    if (!gs_texrender_begin(filter->depth_texrender, *width, *height))
-        return false;
-
-    struct vec4 clear_color;
-    vec4_zero(&clear_color);
-    gs_clear(GS_CLEAR_COLOR, &clear_color, 1.0f, 0);
-    obs_source_video_render(filter->depth_source);
-    gs_texrender_end(filter->depth_texrender);
-
-    *texture = gs_texrender_get_texture(filter->depth_texrender);
-    return *texture != nullptr;
-}
-
 void light_fx_render(void *data, gs_effect_t *)
 {
     auto *filter = static_cast<light_fx_filter *>(data);
-    if (!filter || !filter->effect)
-        return;
+    if (!filter || !filter->effect) return;
+
+    if (filter->depth_enabled && filter->estimator) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto interval = std::chrono::milliseconds(
+            int(1000.0f / std::clamp(filter->depth_update_fps, 1.0f, 15.0f)));
+        if (filter->last_capture.time_since_epoch().count() == 0 || now - filter->last_capture >= interval) {
+            capture_camera_frame(filter);
+            filter->last_capture = now;
+        }
+        if (filter->estimator->take_depth(filter->pending_depth) &&
+            filter->pending_depth.size() == PIXEL_COUNT * 4) {
+            gs_texture_set_image(filter->depth_texture, filter->pending_depth.data(),
+                                 DEPTH_WIDTH * 4, false);
+            filter->has_depth = true;
+        }
+    }
 
     if (!obs_source_process_filter_begin(filter->context, GS_RGBA,
                                          OBS_ALLOW_DIRECT_RENDERING))
         return;
 
-    gs_texture_t *depth_texture = nullptr;
-    uint32_t depth_width = 0;
-    uint32_t depth_height = 0;
-    const bool has_depth = light_fx_render_depth(filter, &depth_texture,
-                                                  &depth_width, &depth_height);
-
     const float intensity = filter->light_enabled ? filter->light_intensity : 0.0f;
-    if (filter->light_pos_param)
-        gs_effect_set_vec2(filter->light_pos_param, &filter->light_pos);
-    if (filter->light_color_param)
-        gs_effect_set_vec4(filter->light_color_param, &filter->light_color);
-    if (filter->light_radius_param)
-        gs_effect_set_float(filter->light_radius_param, filter->light_radius);
-    if (filter->light_softness_param)
-        gs_effect_set_float(filter->light_softness_param, filter->light_softness);
-    if (filter->light_intensity_param)
-        gs_effect_set_float(filter->light_intensity_param, intensity);
+    if (filter->light_pos_param) gs_effect_set_vec2(filter->light_pos_param, &filter->light_pos);
+    if (filter->light_color_param) gs_effect_set_vec4(filter->light_color_param, &filter->light_color);
+    if (filter->light_radius_param) gs_effect_set_float(filter->light_radius_param, filter->light_radius);
+    if (filter->light_softness_param) gs_effect_set_float(filter->light_softness_param, filter->light_softness);
+    if (filter->light_intensity_param) gs_effect_set_float(filter->light_intensity_param, intensity);
     if (filter->uv_size_param) {
-        struct vec2 source_size;
-        source_size.x = (float)obs_source_get_base_width(filter->context);
-        source_size.y = (float)obs_source_get_base_height(filter->context);
-        gs_effect_set_vec2(filter->uv_size_param, &source_size);
+        struct vec2 size = {float(obs_source_get_base_width(filter->context)),
+                            float(obs_source_get_base_height(filter->context))};
+        gs_effect_set_vec2(filter->uv_size_param, &size);
     }
-    if (filter->depth_map_param && depth_texture)
-        gs_effect_set_texture(filter->depth_map_param, depth_texture);
+    if (filter->depth_map_param) gs_effect_set_texture(filter->depth_map_param, filter->depth_texture);
     if (filter->depth_enabled_param)
-        gs_effect_set_float(filter->depth_enabled_param, has_depth ? 1.0f : 0.0f);
-    if (filter->depth_strength_param)
-        gs_effect_set_float(filter->depth_strength_param, filter->depth_strength);
-    if (filter->depth_invert_param)
-        gs_effect_set_float(filter->depth_invert_param, filter->depth_invert ? 1.0f : 0.0f);
+        gs_effect_set_float(filter->depth_enabled_param,
+                            filter->depth_enabled && filter->has_depth ? 1.0f : 0.0f);
+    if (filter->depth_strength_param) gs_effect_set_float(filter->depth_strength_param, filter->depth_strength);
     if (filter->depth_texel_size_param) {
-        struct vec2 texel_size = {
-            depth_width ? 1.0f / (float)depth_width : 1.0f,
-            depth_height ? 1.0f / (float)depth_height : 1.0f
-        };
-        gs_effect_set_vec2(filter->depth_texel_size_param, &texel_size);
+        struct vec2 texel = {1.0f / float(DEPTH_WIDTH), 1.0f / float(DEPTH_HEIGHT)};
+        gs_effect_set_vec2(filter->depth_texel_size_param, &texel);
     }
-
     obs_source_process_filter_end(filter->context, filter->effect, 0, 0);
 }
 
 obs_properties_t *light_fx_properties(void *)
 {
     obs_properties_t *props = obs_properties_create();
-
-    obs_properties_add_bool(props, "light_enabled",
-        obs_module_text("LightFX.EnableLight"));
-
-    obs_properties_add_float_slider(props, "light_x",
-        obs_module_text("LightFX.PositionX"), 0.0, 1.0, 0.01);
-    obs_properties_add_float_slider(props, "light_y",
-        obs_module_text("LightFX.PositionY"), 0.0, 1.0, 0.01);
-
-    obs_properties_add_float_slider(props, "light_radius",
-        obs_module_text("LightFX.Radius"), 0.02, 1.0, 0.01);
-    obs_properties_add_float_slider(props, "light_softness",
-        obs_module_text("LightFX.Softness"), 0.0, 1.0, 0.01);
-    obs_properties_add_float_slider(props, "light_intensity",
-        obs_module_text("LightFX.Intensity"), 0.0, 2.0, 0.01);
-
-    obs_properties_add_float_slider(props, "light_red",
-        obs_module_text("LightFX.Red"), 0.0, 2.0, 0.01);
-    obs_properties_add_float_slider(props, "light_green",
-        obs_module_text("LightFX.Green"), 0.0, 2.0, 0.01);
-    obs_properties_add_float_slider(props, "light_blue",
-        obs_module_text("LightFX.Blue"), 0.0, 2.0, 0.01);
-
-    obs_properties_add_text(props, "depth_source",
-        obs_module_text("LightFX.DepthSource"), OBS_TEXT_DEFAULT);
-    obs_properties_add_bool(props, "depth_enabled",
-        obs_module_text("LightFX.EnableDepth"));
-    obs_properties_add_bool(props, "depth_invert",
-        obs_module_text("LightFX.InvertDepth"));
-    obs_properties_add_float_slider(props, "depth_strength",
-        obs_module_text("LightFX.DepthStrength"), 0.0, 20.0, 0.1);
-
+    obs_properties_add_bool(props, "light_enabled", obs_module_text("LightFX.EnableLight"));
+    obs_properties_add_float_slider(props, "light_x", obs_module_text("LightFX.PositionX"), 0.0, 1.0, 0.01);
+    obs_properties_add_float_slider(props, "light_y", obs_module_text("LightFX.PositionY"), 0.0, 1.0, 0.01);
+    obs_properties_add_float_slider(props, "light_radius", obs_module_text("LightFX.Radius"), 0.02, 1.0, 0.01);
+    obs_properties_add_float_slider(props, "light_softness", obs_module_text("LightFX.Softness"), 0.0, 1.0, 0.01);
+    obs_properties_add_float_slider(props, "light_intensity", obs_module_text("LightFX.Intensity"), 0.0, 2.0, 0.01);
+    obs_properties_add_float_slider(props, "light_red", obs_module_text("LightFX.Red"), 0.0, 2.0, 0.01);
+    obs_properties_add_float_slider(props, "light_green", obs_module_text("LightFX.Green"), 0.0, 2.0, 0.01);
+    obs_properties_add_float_slider(props, "light_blue", obs_module_text("LightFX.Blue"), 0.0, 2.0, 0.01);
+    obs_properties_add_bool(props, "depth_enabled", obs_module_text("LightFX.EnableDepth"));
+    obs_properties_add_float_slider(props, "depth_strength", obs_module_text("LightFX.DepthStrength"), 0.0, 20.0, 0.1);
+    obs_properties_add_float_slider(props, "depth_update_fps", obs_module_text("LightFX.DepthFPS"), 1.0, 15.0, 1.0);
     return props;
 }
 
@@ -264,11 +426,9 @@ void light_fx_defaults(obs_data_t *settings)
     obs_data_set_default_double(settings, "light_red", 1.0);
     obs_data_set_default_double(settings, "light_green", 0.82);
     obs_data_set_default_double(settings, "light_blue", 0.58);
-
-    obs_data_set_default_string(settings, "depth_source", "");
-    obs_data_set_default_bool(settings, "depth_enabled", false);
-    obs_data_set_default_bool(settings, "depth_invert", false);
+    obs_data_set_default_bool(settings, "depth_enabled", true);
     obs_data_set_default_double(settings, "depth_strength", 6.0);
+    obs_data_set_default_double(settings, "depth_update_fps", 5.0);
 }
 
 struct obs_source_info light_fx_filter_info = {};
