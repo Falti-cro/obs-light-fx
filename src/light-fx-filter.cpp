@@ -7,19 +7,19 @@ struct light_fx_filter {
     gs_effect_t *effect = nullptr;
 };
 
-static const char *light_fx_get_name(void *)
+const char *light_fx_get_name(void *)
 {
     return obs_module_text("LightFX.Name");
 }
 
-static void light_fx_update(void *data, obs_data_t *)
+void light_fx_update(void *data, obs_data_t *)
 {
     auto *filter = static_cast<light_fx_filter *>(data);
     if (!filter)
         return;
 }
 
-static void *light_fx_create(obs_data_t *settings, obs_source_t *source)
+void *light_fx_create(obs_data_t *settings, obs_source_t *source)
 {
     auto *filter = new light_fx_filter;
     filter->context = source;
@@ -38,7 +38,7 @@ static void *light_fx_create(obs_data_t *settings, obs_source_t *source)
     return filter;
 }
 
-static void light_fx_destroy(void *data)
+void light_fx_destroy(void *data)
 {
     auto *filter = static_cast<light_fx_filter *>(data);
     if (!filter)
@@ -50,7 +50,7 @@ static void light_fx_destroy(void *data)
     delete filter;
 }
 
-static void light_fx_render(void *data, gs_effect_t *)
+void light_fx_render(void *data, gs_effect_t *)
 {
     auto *filter = static_cast<light_fx_filter *>(data);
     if (!filter || !filter->effect)
@@ -63,7 +63,7 @@ static void light_fx_render(void *data, gs_effect_t *)
     obs_source_process_filter_end(filter->context, filter->effect, 0, 0);
 }
 
-static obs_properties_t *light_fx_properties(void *)
+obs_properties_t *light_fx_properties(void *)
 {
     obs_properties_t *props = obs_properties_create();
     obs_properties_add_text(props, "about",
@@ -71,7 +71,7 @@ static obs_properties_t *light_fx_properties(void *)
     return props;
 }
 
-static void light_fx_defaults(obs_data_t *settings)
+void light_fx_defaults(obs_data_t *settings)
 {
     UNUSED_PARAMETER(settings);
 }
