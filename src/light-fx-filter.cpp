@@ -76,15 +76,4 @@ static void light_fx_defaults(obs_data_t *settings)
     UNUSED_PARAMETER(settings);
 }
 
-struct obs_source_info light_fx_filter_info = {
-    .id = "light_fx_filter",
-    .type = OBS_SOURCE_TYPE_FILTER,
-    .output_flags = OBS_SOURCE_VIDEO,
-    .get_name = light_fx_get_name,
-    .create = light_fx_create,
-    .destroy = light_fx_destroy,
-    .update = light_fx_update,
-    .get_defaults = light_fx_defaults,
-    .get_properties = light_fx_properties,
-    .video_render = light_fx_render,
-};
+struct obs_source_info light_fx_filter_info = {};
