@@ -42,7 +42,7 @@ technique Draw
 {
     pass
     {
-        vertex_shader = VSDefault(v);
-        pixel_shader = PSDefault(v);
+        vertex_shader = VSDefault(v_in);
+        pixel_shader = PSDefault(v_in);
     }
 }
