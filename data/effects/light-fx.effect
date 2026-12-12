@@ -1,3 +1,4 @@
+uniform float4x4 ViewProj;
 uniform texture2d image;
 uniform float2 light_pos;
 uniform float4 light_color;
@@ -19,7 +20,10 @@ struct VertData {
 
 VertData VSDefault(VertData v_in)
 {
-    return v_in;
+    VertData v_out;
+    v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    v_out.uv = v_in.uv;
+    return v_out;
 }
 
 float4 PSDefault(VertData v_in) : TARGET

@@ -27,7 +27,7 @@ Uses an externally supplied depth map to estimate surface shape and make illumin
 
 ## Development status
 
-This repository is the initial project scaffold. The first commit establishes the OBS filter module, build configuration, packaging workflow and project specification. The lighting engines and interactive preview controls are developed incrementally and will be documented as they become functional.
+Current development version: **0.1.2**. The initial 2D spotlight controls are available, including enable state, position, radius, softness, intensity and RGB colour. The rendering pipeline is being validated; multiple lights, interactive preview handles and depth-aware lighting remain planned.
 
 ## Build requirements
 
