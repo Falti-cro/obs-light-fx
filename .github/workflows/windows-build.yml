@@ -76,8 +76,8 @@ jobs:
         run: |
           $package = "Microsoft.ML.OnnxRuntime.DirectML.$env:ONNXRUNTIME_VERSION.nupkg"
           $url = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/$env:ONNXRUNTIME_VERSION/microsoft.ml.onnxruntime.directml.$env:ONNXRUNTIME_VERSION.nupkg"
-          Invoke-WebRequest -Uri $url -OutFile $package
-          Expand-Archive -Path $package -DestinationPath onnxruntime-nuget -Force
+          Invoke-WebRequest -Uri $url -OutFile "onnxruntime-package.zip"
+          Expand-Archive -Path "onnxruntime-package.zip" -DestinationPath onnxruntime-nuget -Force
           $native = Join-Path $pwd "onnxruntime-nuget/runtimes/win-x64/native"
           $headers = Join-Path $pwd "onnxruntime-nuget/build/native/include"
           if (!(Test-Path (Join-Path $native "onnxruntime.lib")) -or !(Test-Path (Join-Path $headers "onnxruntime_cxx_api.h"))) {
