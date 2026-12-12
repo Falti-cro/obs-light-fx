@@ -6,28 +6,28 @@ A native OBS Studio video filter for virtual 2D lighting and depth-aware lightin
 **Initial platform target:** Windows x64  
 **Language:** C++17
 
-## Project direction
-
-Light FX is designed around two complementary lighting modes:
+## Lighting modes
 
 ### 2D Lighting
-Works with any OBS video source and does not require a depth map. The planned toolset includes independently configurable virtual lights, spotlights, directional illumination, soft falloff, light sweeps, colour, intensity and interactive positioning in the OBS filter preview.
+
+Works with any OBS video source and does not require a depth map. The spotlight provides configurable position, radius, softness, intensity and colour.
 
 ### Depth-aware Lighting
-Uses an externally supplied depth map to estimate surface shape and make illumination respond to apparent depth and orientation. Depth-derived normals and shadows are approximations; a depth map does not contain true surface normals or full 3D geometry.
 
-## Planned light controls
+Uses a second OBS source as an externally supplied depth map. Light FX renders that source to an internal texture and estimates local surface normals from neighbouring depth samples. The estimated normals modulate the spotlight to create depth-sensitive illumination.
 
-- Multiple independently configurable lights
-- Light type, position, direction and size
-- Colour, intensity, softness and falloff
-- Key, fill and rim-light presets
-- Animated light sweeps
-- Direct manipulation handles in the OBS filter preview
+A depth map is an approximation, not real geometry or true surface normals. The source should provide a grayscale depth image/video aligned to the filtered camera image:
+- Near/far convention can be selected with **Invert Depth Map**.
+- **Depth Normal Strength** controls how strongly depth gradients affect the estimated normals.
+- Disable **Enable Depth-Aware Lighting** to retain the original 2D spotlight.
+
+To configure it, add Light FX to the camera/source filter, enter the exact name of a separate OBS source in **Depth Map Source Name**, and enable depth-aware lighting. The depth source is rendered independently by the filter and does not need to be visible in the final scene. Do not select the filtered source itself as the depth source.
+
+Any OBS source that outputs a useful aligned grayscale depth map can be used. This makes the filter compatible with external depth-estimation pipelines without tying the plugin to a specific AI runtime.
 
 ## Development status
 
-Current development version: **0.1.2**. The initial 2D spotlight controls are available, including enable state, position, radius, softness, intensity and RGB colour. The rendering pipeline is being validated; multiple lights, interactive preview handles and depth-aware lighting remain planned.
+Current development version: **0.2.0**. The first depth-aware pipeline is implemented alongside the original 2D spotlight. Multiple lights, interactive preview handles, AI depth estimation and more advanced light types remain planned.
 
 ## Build requirements
 
@@ -49,7 +49,6 @@ cmake --build build --config Release
 ## Packages
 
 Tagged releases (`vX.Y.Z`) are intended to publish:
-
 - `OBS-Light-FX-vX.Y.Z.zip` — portable OBS plugin package
 - `Light-FX-Setup-vX.Y.Z.exe` — Windows installer
 
