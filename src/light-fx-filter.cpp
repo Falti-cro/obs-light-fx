@@ -228,7 +228,14 @@ static bool capture_camera_frame(light_fx_filter *filter)
     gs_matrix_push();
     gs_matrix_scale3f(float(DEPTH_WIDTH) / float(source_width),
                       float(DEPTH_HEIGHT) / float(source_height), 1.0f);
-    obs_source_video_render(target);
+    obs_source_t *parent = obs_filter_get_parent(filter->context);
+    const uint32_t parent_flags = parent ? obs_source_get_output_flags(parent) : 0;
+    const bool custom_draw = (parent_flags & OBS_SOURCE_CUSTOM_DRAW) != 0;
+    const bool async_video = (parent_flags & OBS_SOURCE_ASYNC) != 0;
+    if (target == parent && !custom_draw && !async_video)
+        obs_source_default_render(target);
+    else
+        obs_source_video_render(target);
     gs_matrix_pop();
     gs_texrender_end(filter->capture_texrender);
 
