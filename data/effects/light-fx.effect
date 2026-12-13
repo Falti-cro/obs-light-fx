@@ -5,6 +5,8 @@ uniform float4 light_color;
 uniform float light_radius;
 uniform float light_softness;
 uniform float light_intensity;
+uniform float opacity;
+uniform int blend_mode;
 uniform float2 uv_size;
 
 sampler_state linear_sampler {
@@ -34,8 +36,16 @@ float4 PSDefault(VertData v_in) : TARGET
     float distance_to_light = length(delta);
     float inner_radius = light_radius * (1.0 - light_softness);
     float falloff = 1.0 - smoothstep(inner_radius, max(light_radius, inner_radius + 0.0001), distance_to_light);
-    float illumination = falloff * light_intensity;
-    base.rgb = saturate(base.rgb + light_color.rgb * illumination);
+    float amount = saturate(falloff * light_intensity * opacity);
+    float3 light = saturate(light_color.rgb * amount);
+
+    if (blend_mode == 0) {
+        base.rgb = lerp(base.rgb, light_color.rgb, amount);
+    } else if (blend_mode == 1) {
+        base.rgb = saturate(base.rgb + light);
+    } else {
+        base.rgb = 1.0 - ((1.0 - base.rgb) * (1.0 - light));
+    }
     return base;
 }
 
