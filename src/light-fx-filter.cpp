@@ -5,6 +5,7 @@
 #include <dml_provider_factory.h>
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -19,6 +20,7 @@
 #include <windows.h>
 
 namespace {
+std::atomic<uint64_t> g_depth_instance_counter{0};
 constexpr uint32_t DEPTH_WIDTH = 256;
 constexpr uint32_t DEPTH_HEIGHT = 256;
 constexpr size_t PIXEL_COUNT = size_t(DEPTH_WIDTH) * DEPTH_HEIGHT;
@@ -36,7 +38,7 @@ std::wstring utf8_to_wide(const char *text)
 
 class DepthEstimator {
 public:
-    explicit DepthEstimator(std::string path) : model_path_(std::move(path)) { worker_ = std::thread([this] { run(); }); }
+    explicit DepthEstimator(std::string path) : model_path_(std::move(path)), instance_id_(++g_depth_instance_counter) { worker_ = std::thread([this] { run(); }); }
     ~DepthEstimator()
     {
         {
@@ -73,8 +75,8 @@ private:
         const char *stage = "startup";
         try {
             const auto *api = OrtGetApiBase();
-            blog(LOG_INFO, "[Light FX][Depth] Initializing MiDaS; ONNX Runtime %s; model=%s; input=%ux%u; DML adapter=0",
-                 api ? api->GetVersionString() : "unknown", model_path_.c_str(), DEPTH_WIDTH, DEPTH_HEIGHT);
+            blog(LOG_INFO, "[Light FX][Depth][Instance %llu] Initializing MiDaS; ONNX Runtime %s; model=%s; input=%ux%u; DML adapter=0",
+                 static_cast<unsigned long long>(instance_id_), api ? api->GetVersionString() : "unknown", model_path_.c_str(), DEPTH_WIDTH, DEPTH_HEIGHT);
             WIN32_FILE_ATTRIBUTE_DATA model_info{};
             const std::wstring initial_model_path = utf8_to_wide(model_path_.c_str());
             if (GetFileAttributesExW(initial_model_path.c_str(), GetFileExInfoStandard, &model_info)) {
@@ -86,9 +88,9 @@ private:
                 blog(LOG_ERROR, "[Light FX][Depth] Cannot stat model file; Win32 error=%lu", GetLastError());
             }
             stage = "ONNX Runtime environment";
-            Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "LightFXDepth");
+            // Temporary diagnostic verbosity: expose the exact ONNX Runtime/DirectML graph initialization failure.\n            Ort::Env env(ORT_LOGGING_LEVEL_VERBOSE, "LightFXDepth");
             Ort::SessionOptions options;
-            options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
+            options.SetLogSeverityLevel(0);\n            options.SetLogVerbosityLevel(1);\n            options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
             options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
             options.SetIntraOpNumThreads(1);
             // DirectML requires sequential execution and disabled memory-pattern
@@ -123,7 +125,7 @@ private:
                 blog(LOG_INFO, "[Light FX][Depth] %s session created successfully", use_dml ? "DirectML" : "CPU");
             } catch (const Ort::Exception &e) {
                 if (!use_dml) throw;
-                blog(LOG_ERROR, "[Light FX][Depth] DirectML session creation failed: %s", e.what());
+                blog(LOG_ERROR, "[Light FX][Depth][Instance %llu] DirectML session creation failed: %s", static_cast<unsigned long long>(instance_id_), e.what());
                 blog(LOG_WARNING, "[Light FX][Depth] Retrying model initialization with CPU provider");
                 Ort::SessionOptions cpu;
                 cpu.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
@@ -231,8 +233,7 @@ private:
         }
     }
 
-    std::string model_path_;
-    std::thread worker_;
+    std::string model_path_;\n    const uint64_t instance_id_;\n    std::thread worker_;
     std::mutex input_mutex_;
     std::condition_variable input_cv_;
     std::vector<uint8_t> input_;
