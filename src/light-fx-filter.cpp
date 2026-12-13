@@ -91,7 +91,9 @@ private:
             // Temporary diagnostic verbosity: expose the exact ONNX Runtime/DirectML graph initialization failure.
             Ort::Env env(ORT_LOGGING_LEVEL_VERBOSE, "LightFXDepth");
             Ort::SessionOptions options;
-            options.SetLogSeverityLevel(0);\n            options.SetLogVerbosityLevel(1);\n            options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
+            options.SetLogSeverityLevel(0);
+            options.SetLogVerbosityLevel(1);
+            options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
             options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
             options.SetIntraOpNumThreads(1);
             // DirectML requires sequential execution and disabled memory-pattern
