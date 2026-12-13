@@ -12,7 +12,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 120
     env:
-      PLUGIN_BUILD_VERSION: 0.3.5
+      PLUGIN_BUILD_VERSION: 0.3.6
       ONNXRUNTIME_VERSION: 1.20.1
     steps:
       - name: Checkout plugin
@@ -20,7 +20,7 @@ jobs:
       - name: Set product version
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF -match '^refs/tags/v(.+)$') { $version = $Matches[1] } else { $version = '0.3.5' }
+          if ($env:GITHUB_REF -match '^refs/tags/v(.+)$') { $version = $Matches[1] } else { $version = '0.3.6' }
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid product version: $version" }
           "PLUGIN_BUILD_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Restore OBS 28 source checkout
@@ -96,6 +96,26 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/isl-org/MiDaS/releases/download/v2_1/model-small.onnx" -OutFile "models/model-small.onnx"
           if ((Get-Item "models/model-small.onnx").Length -lt 10000000) { throw "MiDaS Small model download looks incomplete" }
           "MIDAS_MODEL_PATH=$((Resolve-Path 'models/model-small.onnx').Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Inspect MiDaS ONNX graph
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check onnx==1.17.0
+          @'
+          import collections
+          import onnx
+          path = "models/model-small.onnx"
+          model = onnx.load(path)
+          onnx.checker.check_model(model)
+          print(f"[MiDaS ONNX] IR version: {model.ir_version}")
+          print(f"[MiDaS ONNX] Producer: {model.producer_name} {model.producer_version}")
+          print(f"[MiDaS ONNX] Opsets: {[(x.domain or 'ai.onnx', x.version) for x in model.opset_import]}")
+          for value in list(model.graph.input) + list(model.graph.output):
+              tensor = value.type.tensor_type
+              dims = [d.dim_value if d.HasField("dim_value") else d.dim_param for d in tensor.shape.dim]
+              print(f"[MiDaS ONNX] {'Input' if value in model.graph.input else 'Output'} {value.name}: elem_type={tensor.elem_type}, dims={dims}")
+          counts = collections.Counter(node.op_type for node in model.graph.node)
+          print(f"[MiDaS ONNX] Nodes: {len(model.graph.node)}; operators: {dict(sorted(counts.items()))}")
+          '@ | python -
       - name: Configure plugin
         shell: pwsh
         run: |
