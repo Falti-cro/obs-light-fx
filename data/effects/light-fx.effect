@@ -1,16 +1,11 @@
 uniform float4x4 ViewProj;
 uniform texture2d image;
-uniform texture2d depth_map;
 uniform float2 light_pos;
 uniform float4 light_color;
 uniform float light_radius;
 uniform float light_softness;
 uniform float light_intensity;
 uniform float2 uv_size;
-uniform float depth_enabled;
-uniform float depth_strength;
-uniform float depth_invert;
-uniform float2 depth_texel_size;
 
 sampler_state linear_sampler {
     Filter = Linear;
@@ -31,45 +26,15 @@ VertData VSDefault(VertData v_in)
     return v_out;
 }
 
-float ReadDepth(float2 uv)
-{
-    float3 sample_rgb = depth_map.Sample(linear_sampler, saturate(uv)).rgb;
-    float value = dot(sample_rgb, float3(0.299, 0.587, 0.114));
-    return lerp(value, 1.0 - value, depth_invert);
-}
-
 float4 PSDefault(VertData v_in) : TARGET
 {
     float4 base = image.Sample(linear_sampler, v_in.uv);
-
     float2 delta = v_in.uv - light_pos;
     delta.x *= uv_size.x / max(uv_size.y, 1.0);
     float distance_to_light = length(delta);
-
     float inner_radius = light_radius * (1.0 - light_softness);
     float falloff = 1.0 - smoothstep(inner_radius, max(light_radius, inner_radius + 0.0001), distance_to_light);
-
-    float3 normal = float3(0.0, 0.0, 1.0);
-    if (depth_enabled > 0.5) {
-        float left_depth  = ReadDepth(v_in.uv - float2(depth_texel_size.x, 0.0));
-        float right_depth = ReadDepth(v_in.uv + float2(depth_texel_size.x, 0.0));
-        float up_depth    = ReadDepth(v_in.uv - float2(0.0, depth_texel_size.y));
-        float down_depth  = ReadDepth(v_in.uv + float2(0.0, depth_texel_size.y));
-
-        float dx = (right_depth - left_depth) * depth_strength;
-        float dy = (down_depth - up_depth) * depth_strength;
-        normal = normalize(float3(-dx, -dy, 1.0));
-    }
-
-    float3 light_direction = normalize(float3(
-        (light_pos.x - v_in.uv.x) * uv_size.x / max(uv_size.y, 1.0),
-        v_in.uv.y - light_pos.y,
-        0.65));
-    float diffuse = depth_enabled > 0.5
-        ? saturate(dot(normal, light_direction)) * 0.85 + 0.15
-        : 1.0;
-
-    float illumination = falloff * light_intensity * diffuse;
+    float illumination = falloff * light_intensity;
     base.rgb = saturate(base.rgb + light_color.rgb * illumination);
     return base;
 }

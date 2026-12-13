@@ -12,15 +12,14 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 120
     env:
-      PLUGIN_BUILD_VERSION: 0.3.8
-      ONNXRUNTIME_VERSION: 1.20.1
+      PLUGIN_BUILD_VERSION: 0.4.0
     steps:
       - name: Checkout plugin
         uses: actions/checkout@v5
       - name: Set product version
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF -match '^refs/tags/v(.+)$') { $version = $Matches[1] } else { $version = '0.3.8' }
+          if ($env:GITHUB_REF -match '^refs/tags/v(.+)$') { $version = $Matches[1] } else { $version = '0.4.0' }
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid product version: $version" }
           "PLUGIN_BUILD_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Restore OBS 28 source checkout
@@ -71,56 +70,11 @@ jobs:
             obs-sdk/build64
             obs-build-dependencies
           key: obs28-windows-2022-msvc-sdk-v1
-      - name: Download ONNX Runtime DirectML
-        shell: pwsh
-        run: |
-          $package = "Microsoft.ML.OnnxRuntime.DirectML.$env:ONNXRUNTIME_VERSION.nupkg"
-          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/$env:ONNXRUNTIME_VERSION/microsoft.ml.onnxruntime.directml.$env:ONNXRUNTIME_VERSION.nupkg"
-          Invoke-WebRequest -Uri $url -OutFile "onnxruntime-package.zip"
-          Expand-Archive -Path "onnxruntime-package.zip" -DestinationPath onnxruntime-nuget -Force
-          $native = Join-Path $pwd "onnxruntime-nuget/runtimes/win-x64/native"
-          $headers = Join-Path $pwd "onnxruntime-nuget/build/native/include"
-          if (!(Test-Path (Join-Path $native "onnxruntime.lib")) -or !(Test-Path (Join-Path $headers "onnxruntime_cxx_api.h"))) {
-            throw "ONNX Runtime DirectML NuGet package layout was not as expected"
-          }
-          $root = Join-Path $pwd "onnxruntime-root"
-          New-Item -ItemType Directory -Force -Path "$root/include","$root/lib","$root/bin" | Out-Null
-          Copy-Item "$headers/*" "$root/include/" -Recurse -Force
-          Copy-Item "$native/*.lib" "$root/lib/" -Force
-          Copy-Item "$native/*.dll" "$root/bin/" -Force
-          "ONNXRUNTIME_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Download MiDaS Small ONNX model
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path models | Out-Null
-          Invoke-WebRequest -Uri "https://github.com/isl-org/MiDaS/releases/download/v2_1/model-small.onnx" -OutFile "models/model-small.onnx"
-          if ((Get-Item "models/model-small.onnx").Length -lt 10000000) { throw "MiDaS Small model download looks incomplete" }
-          "MIDAS_MODEL_PATH=$((Resolve-Path 'models/model-small.onnx').Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Inspect MiDaS ONNX graph
-        shell: pwsh
-        run: |
-          python -m pip install --disable-pip-version-check onnx==1.17.0
-          @'
-          import collections
-          import onnx
-          path = "models/model-small.onnx"
-          model = onnx.load(path)
-          onnx.checker.check_model(model)
-          print(f"[MiDaS ONNX] IR version: {model.ir_version}")
-          print(f"[MiDaS ONNX] Producer: {model.producer_name} {model.producer_version}")
-          print(f"[MiDaS ONNX] Opsets: {[(x.domain or 'ai.onnx', x.version) for x in model.opset_import]}")
-          for value in list(model.graph.input) + list(model.graph.output):
-              tensor = value.type.tensor_type
-              dims = [d.dim_value if d.HasField("dim_value") else d.dim_param for d in tensor.shape.dim]
-              print(f"[MiDaS ONNX] {'Input' if value in model.graph.input else 'Output'} {value.name}: elem_type={tensor.elem_type}, dims={dims}")
-          counts = collections.Counter(node.op_type for node in model.graph.node)
-          print(f"[MiDaS ONNX] Nodes: {len(model.graph.node)}; operators: {dict(sorted(counts.items()))}")
-          '@ | python -
       - name: Configure plugin
         shell: pwsh
         run: |
           $sdk = Join-Path $pwd "obs-sdk"
-          cmake -S . -B build-plugin -A x64 -DOBS_SDK_ROOT="$sdk" -DONNXRUNTIME_ROOT="$env:ONNXRUNTIME_ROOT" -DMIDAS_MODEL_PATH="$env:MIDAS_MODEL_PATH" -DPLUGIN_BUILD_VERSION="${{ env.PLUGIN_BUILD_VERSION }}"
+          cmake -S . -B build-plugin -A x64 -DOBS_SDK_ROOT="$sdk" -DPLUGIN_BUILD_VERSION="${{ env.PLUGIN_BUILD_VERSION }}"
       - name: Build plugin
         run: cmake --build build-plugin --config Release
       - name: Stage complete OBS plugin package
@@ -131,12 +85,8 @@ jobs:
           cmake --install build-plugin --config Release --prefix $stage
           $dll = Join-Path $stage "obs-plugins/64bit/obs-light-fx.dll"
           $effect = Join-Path $stage "data/obs-plugins/obs-light-fx/effects/light-fx.effect"
-          $model = Join-Path $stage "data/obs-plugins/obs-light-fx/models/model-small.onnx"
-          $ort = Join-Path $stage "obs-plugins/64bit/onnxruntime.dll"
           if (!(Test-Path $dll)) { throw "Plugin DLL not found: $dll" }
           if (!(Test-Path $effect)) { throw "Effect file not found: $effect" }
-          if (!(Test-Path $model)) { throw "MiDaS model not found: $model" }
-          if (!(Test-Path $ort)) { throw "ONNX Runtime DLL not found: $ort" }
       - name: Create ZIP package
         shell: pwsh
         run: |
