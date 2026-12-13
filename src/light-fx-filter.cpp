@@ -21,6 +21,9 @@
 
 namespace {
 std::atomic<uint64_t> g_depth_instance_counter{0};
+// DirectML session creation is serialized across filter instances to avoid
+// concurrent initialization against the same DX12 adapter.
+std::mutex g_dml_session_creation_mutex;
 constexpr uint32_t DEPTH_WIDTH = 256;
 constexpr uint32_t DEPTH_HEIGHT = 256;
 constexpr size_t PIXEL_COUNT = size_t(DEPTH_WIDTH) * DEPTH_HEIGHT;
@@ -123,7 +126,16 @@ private:
                 stage = use_dml ? "DirectML model/session initialization" : "CPU model/session initialization";
                 blog(LOG_INFO, "[Light FX][Depth] Creating %s session; graph optimization=DISABLED; execution=SEQUENTIAL; memory pattern=disabled",
                      use_dml ? "DirectML" : "CPU");
-                session = std::make_unique<Ort::Session>(env, model_path.c_str(), options);
+                if (use_dml) {
+                    blog(LOG_INFO, "[Light FX][Depth][Instance %llu] Waiting for DirectML session-creation lock",
+                         static_cast<unsigned long long>(instance_id_));
+                    std::lock_guard<std::mutex> dml_lock(g_dml_session_creation_mutex);
+                    blog(LOG_INFO, "[Light FX][Depth][Instance %llu] Acquired DirectML session-creation lock",
+                         static_cast<unsigned long long>(instance_id_));
+                    session = std::make_unique<Ort::Session>(env, model_path.c_str(), options);
+                } else {
+                    session = std::make_unique<Ort::Session>(env, model_path.c_str(), options);
+                }
                 blog(LOG_INFO, "[Light FX][Depth] %s session created successfully", use_dml ? "DirectML" : "CPU");
             } catch (const Ort::Exception &e) {
                 if (!use_dml) throw;
