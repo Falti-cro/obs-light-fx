@@ -70,7 +70,22 @@ public:
 private:
     void run()
     {
+        const char *stage = "startup";
         try {
+            const auto *api = OrtGetApiBase();
+            blog(LOG_INFO, "[Light FX][Depth] Initializing MiDaS; ONNX Runtime %s; model=%s; input=%ux%u; DML adapter=0",
+                 api ? api->GetVersionString() : "unknown", model_path_.c_str(), DEPTH_WIDTH, DEPTH_HEIGHT);
+            WIN32_FILE_ATTRIBUTE_DATA model_info{};
+            const std::wstring initial_model_path = utf8_to_wide(model_path_.c_str());
+            if (GetFileAttributesExW(initial_model_path.c_str(), GetFileExInfoStandard, &model_info)) {
+                ULARGE_INTEGER model_size{};
+                model_size.LowPart = model_info.nFileSizeLow;
+                model_size.HighPart = model_info.nFileSizeHigh;
+                blog(LOG_INFO, "[Light FX][Depth] Model file size: %.2f MiB", double(model_size.QuadPart) / (1024.0 * 1024.0));
+            } else {
+                blog(LOG_ERROR, "[Light FX][Depth] Cannot stat model file; Win32 error=%lu", GetLastError());
+            }
+            stage = "ONNX Runtime environment";
             Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "LightFXDepth");
             Ort::SessionOptions options;
             options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
@@ -82,41 +97,69 @@ private:
             options.DisableMemPattern();
 
             bool use_dml = false;
+            stage = "DirectML provider registration";
+            blog(LOG_INFO, "[Light FX][Depth] Registering DirectML execution provider (adapter index 0)");
             OrtStatus *status = OrtSessionOptionsAppendExecutionProvider_DML(options, 0);
             if (!status) {
                 use_dml = true;
+                blog(LOG_INFO, "[Light FX][Depth] DirectML provider registration succeeded");
             } else {
+                blog(LOG_ERROR, "[Light FX][Depth] DirectML provider registration failed: %s",
+                     Ort::GetApi().GetErrorMessage(status));
                 Ort::GetApi().ReleaseStatus(status);
-                blog(LOG_WARNING, "[Light FX] DirectML unavailable; using CPU inference");
+                blog(LOG_WARNING, "[Light FX][Depth] Continuing with CPU inference");
             }
 
+            stage = "model path validation";
             const std::wstring model_path = utf8_to_wide(model_path_.c_str());
             if (model_path.empty()) throw std::runtime_error("Invalid MiDaS model path");
 
             std::unique_ptr<Ort::Session> session;
             try {
+                stage = use_dml ? "DirectML model/session initialization" : "CPU model/session initialization";
+                blog(LOG_INFO, "[Light FX][Depth] Creating %s session; graph optimization=ALL; execution=SEQUENTIAL; memory pattern=disabled",
+                     use_dml ? "DirectML" : "CPU");
                 session = std::make_unique<Ort::Session>(env, model_path.c_str(), options);
+                blog(LOG_INFO, "[Light FX][Depth] %s session created successfully", use_dml ? "DirectML" : "CPU");
             } catch (const Ort::Exception &e) {
                 if (!use_dml) throw;
-                blog(LOG_WARNING, "[Light FX] DirectML session failed (%s); retrying with CPU", e.what());
+                blog(LOG_ERROR, "[Light FX][Depth] DirectML session creation failed: %s", e.what());
+                blog(LOG_WARNING, "[Light FX][Depth] Retrying model initialization with CPU provider");
                 Ort::SessionOptions cpu;
                 cpu.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
                 cpu.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
                 cpu.SetIntraOpNumThreads(2);
+                stage = "CPU fallback model/session initialization";
                 session = std::make_unique<Ort::Session>(env, model_path.c_str(), cpu);
                 use_dml = false;
+                blog(LOG_INFO, "[Light FX][Depth] CPU fallback session created successfully");
             }
 
+            stage = "model input/output inspection";
             Ort::AllocatorWithDefaultOptions allocator;
             auto input_name = session->GetInputNameAllocated(0, allocator);
             auto output_name = session->GetOutputNameAllocated(0, allocator);
             const char *input_names[] = {input_name.get()};
             const char *output_names[] = {output_name.get()};
+            const auto input_info = session->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo();
+            const auto output_info = session->GetOutputTypeInfo(0).GetTensorTypeAndShapeInfo();
+            const auto input_dims = input_info.GetShape();
+            const auto output_dims = output_info.GetShape();
+            blog(LOG_INFO, "[Light FX][Depth] Model IO: input='%s' type=%d; output='%s' type=%d",
+                 input_name.get(), int(input_info.GetElementType()), output_name.get(), int(output_info.GetElementType()));
+            for (size_t i = 0; i < input_dims.size(); ++i)
+                blog(LOG_INFO, "[Light FX][Depth] Input dimension[%zu]=%lld", i, static_cast<long long>(input_dims[i]));
+            for (size_t i = 0; i < output_dims.size(); ++i)
+                blog(LOG_INFO, "[Light FX][Depth] Output dimension[%zu]=%lld", i, static_cast<long long>(output_dims[i]));
             const std::array<int64_t, 4> shape = {1, 3, int64_t(DEPTH_HEIGHT), int64_t(DEPTH_WIDTH)};
             std::vector<float> tensor(PIXEL_COUNT * 3);
             std::vector<float> previous(PIXEL_COUNT, 0.0f);
             const auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-            blog(LOG_INFO, "[Light FX] MiDaS Small ready (%s)", use_dml ? "DirectML" : "CPU");
+            stage = "depth inference loop";
+            blog(LOG_INFO, "[Light FX][Depth] MiDaS Small ready; provider=%s; input tensor=[1,3,%u,%u]",
+                 use_dml ? "DirectML" : "CPU", DEPTH_HEIGHT, DEPTH_WIDTH);
+            uint64_t inference_count = 0;
+            auto last_stats = std::chrono::steady_clock::now();
 
             for (;;) {
                 std::vector<uint8_t> frame;
@@ -139,8 +182,19 @@ private:
 
                 auto input_tensor = Ort::Value::CreateTensor<float>(
                     memory, tensor.data(), tensor.size(), shape.data(), shape.size());
+                const auto inference_start = std::chrono::steady_clock::now();
                 auto results = session->Run(Ort::RunOptions{nullptr}, input_names,
                                             &input_tensor, 1, output_names, 1);
+                const auto inference_end = std::chrono::steady_clock::now();
+                const double inference_ms = std::chrono::duration<double, std::milli>(inference_end - inference_start).count();
+                ++inference_count;
+                if (inference_count == 1 || inference_count % 100 == 0) {
+                    const double elapsed_ms = std::chrono::duration<double, std::milli>(inference_end - last_stats).count();
+                    blog(LOG_INFO, "[Light FX][Depth] Inference stats: count=%llu; last=%.1f ms; avg-window=%.1f ms; provider=%s",
+                         static_cast<unsigned long long>(inference_count), inference_ms,
+                         elapsed_ms / double(inference_count == 1 ? 1 : 100), use_dml ? "DirectML" : "CPU");
+                    last_stats = inference_end;
+                }
                 const float *prediction = results.front().GetTensorData<float>();
                 const size_t count = results.front().GetTensorTypeAndShapeInfo().GetElementCount();
                 if (!prediction || count < PIXEL_COUNT) continue;
@@ -168,8 +222,12 @@ private:
                     output_ready_ = true;
                 }
             }
+        } catch (const Ort::Exception &e) {
+            blog(LOG_ERROR, "[Light FX][Depth] ONNX Runtime failure during '%s': %s", stage, e.what());
         } catch (const std::exception &e) {
-            blog(LOG_ERROR, "[Light FX] MiDaS depth estimation failed: %s", e.what());
+            blog(LOG_ERROR, "[Light FX][Depth] Failure during '%s': %s", stage, e.what());
+        } catch (...) {
+            blog(LOG_ERROR, "[Light FX][Depth] Unknown failure during '%s'", stage);
         }
     }
 
