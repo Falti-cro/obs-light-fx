@@ -92,7 +92,6 @@ private:
             Ort::Env env(ORT_LOGGING_LEVEL_VERBOSE, "LightFXDepth");
             Ort::SessionOptions options;
             options.SetLogSeverityLevel(0);
-            options.SetLogVerbosityLevel(1);
             options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
             options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
             options.SetIntraOpNumThreads(1);
