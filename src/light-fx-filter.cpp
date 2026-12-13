@@ -145,8 +145,11 @@ private:
             auto output_name = session->GetOutputNameAllocated(0, allocator);
             const char *input_names[] = {input_name.get()};
             const char *output_names[] = {output_name.get()};
-            const auto input_info = session->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo();
-            const auto output_info = session->GetOutputTypeInfo(0).GetTensorTypeAndShapeInfo();
+            // Keep the owning TypeInfo objects alive explicitly while reading tensor metadata.
+            const Ort::TypeInfo input_type_info = session->GetInputTypeInfo(0);
+            const Ort::TypeInfo output_type_info = session->GetOutputTypeInfo(0);
+            const Ort::TensorTypeAndShapeInfo input_info = input_type_info.GetTensorTypeAndShapeInfo();
+            const Ort::TensorTypeAndShapeInfo output_info = output_type_info.GetTensorTypeAndShapeInfo();
             const auto input_dims = input_info.GetShape();
             const auto output_dims = output_info.GetShape();
             blog(LOG_INFO, "[Light FX][Depth] Model IO: input='%s' type=%d; output='%s' type=%d",
