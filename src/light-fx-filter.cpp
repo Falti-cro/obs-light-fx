@@ -148,8 +148,8 @@ private:
             // Keep the owning TypeInfo objects alive explicitly while reading tensor metadata.
             const Ort::TypeInfo input_type_info = session->GetInputTypeInfo(0);
             const Ort::TypeInfo output_type_info = session->GetOutputTypeInfo(0);
-            const Ort::TensorTypeAndShapeInfo input_info = input_type_info.GetTensorTypeAndShapeInfo();
-            const Ort::TensorTypeAndShapeInfo output_info = output_type_info.GetTensorTypeAndShapeInfo();
+            const Ort::ConstTensorTypeAndShapeInfo input_info = input_type_info.GetTensorTypeAndShapeInfo();
+            const Ort::ConstTensorTypeAndShapeInfo output_info = output_type_info.GetTensorTypeAndShapeInfo();
             const auto input_dims = input_info.GetShape();
             const auto output_dims = output_info.GetShape();
             blog(LOG_INFO, "[Light FX][Depth] Model IO: input='%s' type=%d; output='%s' type=%d",
