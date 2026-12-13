@@ -88,7 +88,7 @@ private:
             stage = "ONNX Runtime environment";
             Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "LightFXDepth");
             Ort::SessionOptions options;
-            options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+            options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
             options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
             options.SetIntraOpNumThreads(1);
             // DirectML requires sequential execution and disabled memory-pattern
@@ -117,7 +117,7 @@ private:
             std::unique_ptr<Ort::Session> session;
             try {
                 stage = use_dml ? "DirectML model/session initialization" : "CPU model/session initialization";
-                blog(LOG_INFO, "[Light FX][Depth] Creating %s session; graph optimization=ALL; execution=SEQUENTIAL; memory pattern=disabled",
+                blog(LOG_INFO, "[Light FX][Depth] Creating %s session; graph optimization=BASIC; execution=SEQUENTIAL; memory pattern=disabled",
                      use_dml ? "DirectML" : "CPU");
                 session = std::make_unique<Ort::Session>(env, model_path.c_str(), options);
                 blog(LOG_INFO, "[Light FX][Depth] %s session created successfully", use_dml ? "DirectML" : "CPU");
