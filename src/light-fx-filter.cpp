@@ -76,6 +76,10 @@ private:
             options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
             options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
             options.SetIntraOpNumThreads(1);
+            // DirectML requires sequential execution and disabled memory-pattern
+            // allocation. Without this, session creation can fail and silently
+            // force the CPU fallback on otherwise supported GPUs.
+            options.DisableMemPattern();
 
             bool use_dml = false;
             OrtStatus *status = OrtSessionOptionsAppendExecutionProvider_DML(options, 0);
@@ -92,9 +96,9 @@ private:
             std::unique_ptr<Ort::Session> session;
             try {
                 session = std::make_unique<Ort::Session>(env, model_path.c_str(), options);
-            } catch (const Ort::Exception &) {
+            } catch (const Ort::Exception &e) {
                 if (!use_dml) throw;
-                blog(LOG_WARNING, "[Light FX] DirectML session failed; retrying with CPU");
+                blog(LOG_WARNING, "[Light FX] DirectML session failed (%s); retrying with CPU", e.what());
                 Ort::SessionOptions cpu;
                 cpu.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
                 cpu.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
@@ -196,6 +200,7 @@ struct light_fx_filter {
     gs_eparam_t *depth_map_param = nullptr;
     gs_eparam_t *depth_enabled_param = nullptr;
     gs_eparam_t *depth_strength_param = nullptr;
+    gs_eparam_t *depth_invert_param = nullptr;
     gs_eparam_t *depth_texel_size_param = nullptr;
     struct vec2 light_pos = {0.5f, 0.5f};
     struct vec4 light_color = {1.0f, 0.82f, 0.58f, 1.0f};
@@ -304,6 +309,7 @@ void *light_fx_create(obs_data_t *settings, obs_source_t *source)
         filter->depth_map_param = gs_effect_get_param_by_name(filter->effect, "depth_map");
         filter->depth_enabled_param = gs_effect_get_param_by_name(filter->effect, "depth_enabled");
         filter->depth_strength_param = gs_effect_get_param_by_name(filter->effect, "depth_strength");
+        filter->depth_invert_param = gs_effect_get_param_by_name(filter->effect, "depth_invert");
         filter->depth_texel_size_param = gs_effect_get_param_by_name(filter->effect, "depth_texel_size");
     }
     obs_leave_graphics();
@@ -398,6 +404,7 @@ void light_fx_render(void *data, gs_effect_t *)
         gs_effect_set_float(filter->depth_enabled_param,
                             filter->depth_enabled && filter->has_depth ? 1.0f : 0.0f);
     if (filter->depth_strength_param) gs_effect_set_float(filter->depth_strength_param, filter->depth_strength);
+    if (filter->depth_invert_param) gs_effect_set_float(filter->depth_invert_param, 0.0f);
     if (filter->depth_texel_size_param) {
         struct vec2 texel = {1.0f / float(DEPTH_WIDTH), 1.0f / float(DEPTH_HEIGHT)};
         gs_effect_set_vec2(filter->depth_texel_size_param, &texel);
