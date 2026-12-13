@@ -88,7 +88,8 @@ private:
                 blog(LOG_ERROR, "[Light FX][Depth] Cannot stat model file; Win32 error=%lu", GetLastError());
             }
             stage = "ONNX Runtime environment";
-            // Temporary diagnostic verbosity: expose the exact ONNX Runtime/DirectML graph initialization failure.\n            Ort::Env env(ORT_LOGGING_LEVEL_VERBOSE, "LightFXDepth");
+            // Temporary diagnostic verbosity: expose the exact ONNX Runtime/DirectML graph initialization failure.
+            Ort::Env env(ORT_LOGGING_LEVEL_VERBOSE, "LightFXDepth");
             Ort::SessionOptions options;
             options.SetLogSeverityLevel(0);\n            options.SetLogVerbosityLevel(1);\n            options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_BASIC);
             options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
@@ -233,7 +234,9 @@ private:
         }
     }
 
-    std::string model_path_;\n    const uint64_t instance_id_;\n    std::thread worker_;
+    std::string model_path_;
+    const uint64_t instance_id_;
+    std::thread worker_;
     std::mutex input_mutex_;
     std::condition_variable input_cv_;
     std::vector<uint8_t> input_;
