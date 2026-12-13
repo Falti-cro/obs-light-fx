@@ -6,9 +6,13 @@ A native OBS Studio video filter for virtual 2D spotlight lighting.
 **Platform:** Windows x64  
 **Language:** C++17
 
-## 2D Lighting
+## Lighting controls
 
-Works with any OBS video source. The spotlight provides configurable position, radius, softness, intensity and colour. The light colour is selected with the native OBS colour picker.
+- Native OBS colour picker
+- Adjustable spotlight position, radius, softness and intensity
+- Independent opacity control
+- Normal, Additive and Screen blend modes
+- Mouse interaction callbacks for repositioning the spotlight
 
 ## Build requirements
 
