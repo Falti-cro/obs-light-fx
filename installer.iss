@@ -1,6 +1,6 @@
 #define MyAppName "Light FX"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.5"
+  #define MyAppVersion "0.3.6"
 #endif
 [Setup]
 AppId={{A7B3D19E-5F20-4D5C-9C71-2E8F64B1A930}
