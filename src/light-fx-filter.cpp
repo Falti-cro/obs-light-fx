@@ -1,6 +1,7 @@
 #include <obs-module.h>
 #include <graphics/graphics.h>
 
+#include <algorithm>
 #include <cstdint>
 
 namespace {
@@ -12,13 +13,18 @@ struct light_fx_filter {
     gs_eparam_t *light_radius_param = nullptr;
     gs_eparam_t *light_softness_param = nullptr;
     gs_eparam_t *light_intensity_param = nullptr;
+    gs_eparam_t *opacity_param = nullptr;
+    gs_eparam_t *blend_mode_param = nullptr;
     gs_eparam_t *uv_size_param = nullptr;
     struct vec2 light_pos = {0.5f, 0.5f};
     struct vec4 light_color = {1.0f, 0.82f, 0.58f, 1.0f};
     float light_radius = 0.35f;
     float light_softness = 0.75f;
     float light_intensity = 0.65f;
+    float opacity = 1.0f;
+    int blend_mode = 1;
     bool light_enabled = true;
+    bool dragging = false;
 };
 
 static void set_light_color(light_fx_filter *filter, uint32_t color)
@@ -27,6 +33,16 @@ static void set_light_color(light_fx_filter *filter, uint32_t color)
     filter->light_color.y = float((color >> 8) & 0xFF) / 255.0f;
     filter->light_color.z = float(color & 0xFF) / 255.0f;
     filter->light_color.w = 1.0f;
+}
+
+static void save_position(light_fx_filter *filter)
+{
+    obs_data_t *settings = obs_source_get_settings(filter->context);
+    if (!settings) return;
+    obs_data_set_double(settings, "light_x", filter->light_pos.x);
+    obs_data_set_double(settings, "light_y", filter->light_pos.y);
+    obs_source_update(filter->context, settings);
+    obs_data_release(settings);
 }
 } // namespace
 
@@ -45,6 +61,8 @@ void light_fx_update(void *data, obs_data_t *settings)
     filter->light_radius = float(obs_data_get_double(settings, "light_radius"));
     filter->light_softness = float(obs_data_get_double(settings, "light_softness"));
     filter->light_intensity = float(obs_data_get_double(settings, "light_intensity"));
+    filter->opacity = float(obs_data_get_double(settings, "opacity"));
+    filter->blend_mode = int(obs_data_get_int(settings, "blend_mode"));
     set_light_color(filter, uint32_t(obs_data_get_int(settings, "light_color")));
 }
 
@@ -62,6 +80,8 @@ void *light_fx_create(obs_data_t *settings, obs_source_t *source)
         filter->light_radius_param = gs_effect_get_param_by_name(filter->effect, "light_radius");
         filter->light_softness_param = gs_effect_get_param_by_name(filter->effect, "light_softness");
         filter->light_intensity_param = gs_effect_get_param_by_name(filter->effect, "light_intensity");
+        filter->opacity_param = gs_effect_get_param_by_name(filter->effect, "opacity");
+        filter->blend_mode_param = gs_effect_get_param_by_name(filter->effect, "blend_mode");
         filter->uv_size_param = gs_effect_get_param_by_name(filter->effect, "uv_size");
     }
     obs_leave_graphics();
@@ -101,12 +121,38 @@ void light_fx_render(void *data, gs_effect_t *)
     if (filter->light_radius_param) gs_effect_set_float(filter->light_radius_param, filter->light_radius);
     if (filter->light_softness_param) gs_effect_set_float(filter->light_softness_param, filter->light_softness);
     if (filter->light_intensity_param) gs_effect_set_float(filter->light_intensity_param, intensity);
+    if (filter->opacity_param) gs_effect_set_float(filter->opacity_param, filter->opacity);
+    if (filter->blend_mode_param) gs_effect_set_int(filter->blend_mode_param, filter->blend_mode);
     if (filter->uv_size_param) {
         struct vec2 size = {float(obs_source_get_base_width(filter->context)),
                             float(obs_source_get_base_height(filter->context))};
         gs_effect_set_vec2(filter->uv_size_param, &size);
     }
     obs_source_process_filter_end(filter->context, filter->effect, 0, 0);
+}
+
+void light_fx_mouse_click(void *data, const struct obs_mouse_event *event,
+                          int32_t type, bool mouse_up, uint32_t)
+{
+    auto *filter = static_cast<light_fx_filter *>(data);
+    if (!filter || !event || type != MOUSE_LEFT) return;
+    if (mouse_up) {
+        if (filter->dragging) save_position(filter);
+        filter->dragging = false;
+        return;
+    }
+    filter->dragging = true;
+}
+
+void light_fx_mouse_move(void *data, const struct obs_mouse_event *event, bool)
+{
+    auto *filter = static_cast<light_fx_filter *>(data);
+    if (!filter || !event || !filter->dragging) return;
+    const uint32_t width = obs_source_get_base_width(filter->context);
+    const uint32_t height = obs_source_get_base_height(filter->context);
+    if (!width || !height) return;
+    filter->light_pos.x = std::clamp(float(event->x) / float(width), 0.0f, 1.0f);
+    filter->light_pos.y = std::clamp(float(event->y) / float(height), 0.0f, 1.0f);
 }
 
 obs_properties_t *light_fx_properties(void *)
@@ -118,6 +164,13 @@ obs_properties_t *light_fx_properties(void *)
     obs_properties_add_float_slider(props, "light_radius", obs_module_text("LightFX.Radius"), 0.02, 1.0, 0.01);
     obs_properties_add_float_slider(props, "light_softness", obs_module_text("LightFX.Softness"), 0.0, 1.0, 0.01);
     obs_properties_add_float_slider(props, "light_intensity", obs_module_text("LightFX.Intensity"), 0.0, 2.0, 0.01);
+    obs_properties_add_float_slider(props, "opacity", obs_module_text("LightFX.Opacity"), 0.0, 1.0, 0.01);
+    obs_properties_add_list(props, "blend_mode", obs_module_text("LightFX.BlendMode"),
+                            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_t *blend = obs_properties_get(props, "blend_mode");
+    obs_property_list_add_int(blend, obs_module_text("LightFX.BlendNormal"), 0);
+    obs_property_list_add_int(blend, obs_module_text("LightFX.BlendAdditive"), 1);
+    obs_property_list_add_int(blend, obs_module_text("LightFX.BlendScreen"), 2);
     obs_properties_add_color(props, "light_color", obs_module_text("LightFX.Color"));
     return props;
 }
@@ -130,6 +183,8 @@ void light_fx_defaults(obs_data_t *settings)
     obs_data_set_default_double(settings, "light_radius", 0.35);
     obs_data_set_default_double(settings, "light_softness", 0.75);
     obs_data_set_default_double(settings, "light_intensity", 0.65);
+    obs_data_set_default_double(settings, "opacity", 1.0);
+    obs_data_set_default_int(settings, "blend_mode", 1);
     obs_data_set_default_int(settings, "light_color", 0xFFD194);
 }
 
