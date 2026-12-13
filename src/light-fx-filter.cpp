@@ -24,6 +24,17 @@ std::atomic<uint64_t> g_depth_instance_counter{0};
 // DirectML session creation is serialized across filter instances to avoid
 // concurrent initialization against the same DX12 adapter.
 std::mutex g_dml_session_creation_mutex;
+
+void ORT_API_CALL ort_log_to_obs(void *, OrtLoggingLevel severity, const char *category,
+                                 const char *logid, const char *code_location, const char *message)
+{
+    if (severity < ORT_LOGGING_LEVEL_WARNING) return;
+    blog(LOG_WARNING, "[Light FX][ORT][%s] %s | %s | %s",
+         category ? category : "unknown",
+         logid ? logid : "no-logid",
+         code_location ? code_location : "no-location",
+         message ? message : "");
+}
 constexpr uint32_t DEPTH_WIDTH = 256;
 constexpr uint32_t DEPTH_HEIGHT = 256;
 constexpr size_t PIXEL_COUNT = size_t(DEPTH_WIDTH) * DEPTH_HEIGHT;
@@ -92,7 +103,7 @@ private:
             }
             stage = "ONNX Runtime environment";
             // Temporary diagnostic verbosity: expose the exact ONNX Runtime/DirectML graph initialization failure.
-            Ort::Env env(ORT_LOGGING_LEVEL_VERBOSE, "LightFXDepth");
+            Ort::Env env(ORT_LOGGING_LEVEL_VERBOSE, "LightFXDepth", ort_log_to_obs, nullptr);
             Ort::SessionOptions options;
             options.SetLogSeverityLevel(0);
             options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_DISABLE_ALL);
